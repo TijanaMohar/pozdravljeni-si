@@ -54,7 +54,7 @@ Ta ključ je namenjen javni uporabi in ga lahko objaviš na GitHubu. Podatke š�
 
 | Tabela | Vsebina |
 |---|---|
-| `profiles` | En profil na uporabnika (študent ali podjetje) |
-| `likes` | Kateri študent je všečkal katero podjetje |
-| `threads` | Pogovor med študentom in podjetjem ter stopnja (pogovor, intervju, zaposlen) |
-| `messages` | Sporočila v pogovorih |
+| `profil` | En profil na uporabnika (študent ali podjetje) |
+| `vsecek` | Kateri študent je všečkal katero podjetje |
+| `pogovor` | Pogovor med študentom in podjetjem ter faza (0 pogovor, 1 intervju, 2 zaposlen) |
+| `sporocilo` | Sporočila v pogovorih |

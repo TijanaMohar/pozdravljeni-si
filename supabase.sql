@@ -1,190 +1,160 @@
--- =====================================================================
--- Pozdravljeni.si – shema baze za Supabase
--- Celotno datoteko prilepi v Supabase > SQL Editor > New query in klikni Run.
--- =====================================================================
+-- ############################################################
+-- #          POZDRAVLJENI.SI – baza (Supabase, PostgreSQL)    #
+-- ############################################################
+-- Celotno datoteko prilepi v Supabase > SQL Editor in klikni Run.
+-- Pozor: stare tabele se izbrišejo, z njimi tudi vsi podatki.
 
--- ---------- PROFILI (študenti in podjetja) ----------
-create table if not exists public.profiles (
-  id          uuid primary key references auth.users(id) on delete cascade,
-  role        text not null check (role in ('s','c')),      -- s = študent, c = podjetje
-  name        text not null default '',
-  color       text not null default '#2f45e0',
-  bio         text not null default '',
-  -- študent
-  school      text not null default '',
-  study       text not null default '',
-  days        text[] not null default '{}',
-  hours       text not null default '',
-  skills      text[] not null default '{}',
-  -- podjetje
-  industry    text not null default '',
-  city        text not null default '',
-  size        text not null default '',
-  seeks       text not null default '',
-  pay         text not null default '',
-  created_at  timestamptz not null default now()
-);
 
--- vloga prijavljenega uporabnika (pomožna funkcija za pravila dostopa)
-create or replace function public.my_role() returns text
-language sql stable security definer set search_path = public as $$
-  select role from public.profiles where id = auth.uid()
-$$;
+-- ############################################################
+-- #                   Brisanje starih tabel                  #
+-- ############################################################
+DROP TRIGGER IF EXISTS nov_uporabnik ON auth.users;
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+DROP TABLE IF EXISTS sporocilo, pogovor, vsecek, profil CASCADE;
+DROP TABLE IF EXISTS messages, threads, likes, profiles CASCADE;
+DROP FUNCTION IF EXISTS ustvari_profil, handle_new_user, my_role, is_participant, guard_stage CASCADE;
 
--- ob registraciji samodejno ustvari profil iz podatkov, vnesenih v obrazec
-create or replace function public.handle_new_user() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  insert into public.profiles (id, role, name, color)
-  values (
-    new.id,
-    coalesce(new.raw_user_meta_data->>'role', 's'),
-    coalesce(new.raw_user_meta_data->>'name', ''),
-    coalesce(new.raw_user_meta_data->>'color', '#2f45e0')
-  )
-  on conflict (id) do nothing;
-  return new;
-end $$;
 
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute function public.handle_new_user();
+-- ############################################################
+-- #                     Ustvarjanje tabel                    #
+-- ############################################################
 
--- ---------- VŠEČKI ----------
-create table if not exists public.likes (
-  student_id  uuid not null references public.profiles(id) on delete cascade,
-  company_id  uuid not null references public.profiles(id) on delete cascade,
-  seen        boolean not null default false,
-  created_at  timestamptz not null default now(),
-  primary key (student_id, company_id)
-);
+-- Študenti in podjetja (en profil na uporabniški račun)
+CREATE TABLE profil (
+id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+vloga VARCHAR(10) NOT NULL CHECK (vloga IN ('student', 'podjetje')),
+ime VARCHAR(150) NOT NULL DEFAULT '',
+barva VARCHAR(7) NOT NULL DEFAULT '#2f45e0',
+opis TEXT NOT NULL DEFAULT '',
+-- samo za študente
+sola VARCHAR(150) NOT NULL DEFAULT '',
+studij VARCHAR(150) NOT NULL DEFAULT '',
+dnevi TEXT[] NOT NULL DEFAULT '{}',
+cas_dela VARCHAR(150) NOT NULL DEFAULT '',
+znanja TEXT[] NOT NULL DEFAULT '{}',
+-- samo za podjetja
+panoga VARCHAR(150) NOT NULL DEFAULT '',
+kraj VARCHAR(150) NOT NULL DEFAULT '',
+velikost VARCHAR(150) NOT NULL DEFAULT '',
+iscejo VARCHAR(150) NOT NULL DEFAULT '',
+placilo VARCHAR(150) NOT NULL DEFAULT '',
+ustvarjeno TIMESTAMPTZ NOT NULL DEFAULT NOW());
 
--- ---------- POGOVORI ----------
-create table if not exists public.threads (
-  id               uuid primary key default gen_random_uuid(),
-  student_id       uuid not null references public.profiles(id) on delete cascade,
-  company_id       uuid not null references public.profiles(id) on delete cascade,
-  stage            int  not null default 0 check (stage between 0 and 2),  -- 0 pogovor, 1 intervju, 2 zaposlen
-  student_read_at  timestamptz not null default '1970-01-01',
-  company_read_at  timestamptz not null default '1970-01-01',
-  created_at       timestamptz not null default now(),
-  unique (student_id, company_id)
-);
+-- Kateri študent je všečkal katero podjetje
+CREATE TABLE vsecek (
+student_id UUID NOT NULL REFERENCES profil(id) ON DELETE CASCADE,
+podjetje_id UUID NOT NULL REFERENCES profil(id) ON DELETE CASCADE,
+videno BOOLEAN NOT NULL DEFAULT FALSE,
+ustvarjeno TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+PRIMARY KEY (student_id, podjetje_id));
 
-create or replace function public.is_participant(t uuid) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.threads
-                 where id = t and auth.uid() in (student_id, company_id))
-$$;
+-- Pogovor med študentom in podjetjem
+-- faza: 0 = pogovor, 1 = intervju, 2 = zaposlen
+CREATE TABLE pogovor (
+id SERIAL PRIMARY KEY,
+student_id UUID NOT NULL REFERENCES profil(id) ON DELETE CASCADE,
+podjetje_id UUID NOT NULL REFERENCES profil(id) ON DELETE CASCADE,
+faza SMALLINT NOT NULL DEFAULT 0 CHECK (faza BETWEEN 0 AND 2),
+student_prebral TIMESTAMPTZ NOT NULL DEFAULT '1970-01-01',
+podjetje_prebral TIMESTAMPTZ NOT NULL DEFAULT '1970-01-01',
+ustvarjeno TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+UNIQUE (student_id, podjetje_id));
 
--- stopnjo (intervju, zaposlitev) lahko spremeni samo podjetje
-create or replace function public.guard_stage() returns trigger
-language plpgsql as $$
-begin
-  if new.stage <> old.stage and auth.uid() <> old.company_id then
-    raise exception 'Stopnjo lahko spremeni samo podjetje.';
-  end if;
-  if new.student_id <> old.student_id or new.company_id <> old.company_id then
-    raise exception 'Udeležencev pogovora ni mogoče spremeniti.';
-  end if;
-  return new;
-end $$;
+-- Sporočila v pogovoru
+-- vrsta: 'sporocilo' = napisal uporabnik, 'sistem' = obvestilo o intervjuju ali zaposlitvi
+CREATE TABLE sporocilo (
+id SERIAL PRIMARY KEY,
+pogovor_id INT NOT NULL REFERENCES pogovor(id) ON DELETE CASCADE,
+posiljatelj_id UUID NOT NULL REFERENCES profil(id) ON DELETE CASCADE,
+vrsta VARCHAR(10) NOT NULL DEFAULT 'sporocilo' CHECK (vrsta IN ('sporocilo', 'sistem')),
+besedilo TEXT NOT NULL CHECK (LENGTH(besedilo) BETWEEN 1 AND 2000),
+poslano TIMESTAMPTZ NOT NULL DEFAULT NOW());
 
-drop trigger if exists threads_guard on public.threads;
-create trigger threads_guard before update on public.threads
-  for each row execute function public.guard_stage();
 
--- ---------- SPOROČILA ----------
-create table if not exists public.messages (
-  id          bigint generated always as identity primary key,
-  thread_id   uuid not null references public.threads(id) on delete cascade,
-  sender_id   uuid not null default auth.uid() references public.profiles(id) on delete cascade,
-  kind        text not null default 'msg' check (kind in ('msg','sys')),
-  body        text not null check (char_length(body) between 1 and 2000),
-  created_at  timestamptz not null default now()
-);
-create index if not exists messages_thread_idx on public.messages (thread_id, created_at);
+-- ############################################################
+-- #           Samodejni profil ob registraciji               #
+-- ############################################################
+-- Ko se nekdo registrira, se iz obrazca (vloga, ime, barva) ustvari njegov profil.
+CREATE FUNCTION ustvari_profil() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  INSERT INTO profil (id, vloga, ime, barva)
+  VALUES (NEW.id,
+          COALESCE(NEW.raw_user_meta_data->>'vloga', 'student'),
+          COALESCE(NEW.raw_user_meta_data->>'ime', ''),
+          COALESCE(NEW.raw_user_meta_data->>'barva', '#2f45e0'));
+  RETURN NEW;
+END $$;
 
--- =====================================================================
--- PRAVILA DOSTOPA (Row Level Security)
--- =====================================================================
-alter table public.profiles enable row level security;
-alter table public.likes    enable row level security;
-alter table public.threads  enable row level security;
-alter table public.messages enable row level security;
+CREATE TRIGGER nov_uporabnik
+AFTER INSERT ON auth.users
+FOR EACH ROW EXECUTE FUNCTION ustvari_profil();
 
--- profili: prijavljeni vidijo vse profile, urejajo samo svojega
-drop policy if exists "profili berejo prijavljeni" on public.profiles;
-create policy "profili berejo prijavljeni" on public.profiles
-  for select to authenticated using (true);
-drop policy if exists "svoj profil ustvari" on public.profiles;
-create policy "svoj profil ustvari" on public.profiles
-  for insert to authenticated with check (id = auth.uid());
-drop policy if exists "svoj profil uredi" on public.profiles;
-create policy "svoj profil uredi" on public.profiles
-  for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
 
--- vloge (študent/podjetje) po registraciji ni mogoče spremeniti
-revoke update on public.profiles from authenticated, anon;
-grant update (name, color, bio, school, study, days, hours, skills,
-              industry, city, size, seeks, pay) on public.profiles to authenticated;
+-- ############################################################
+-- #           Pravila dostopa (kdo lahko kaj vidi)           #
+-- ############################################################
+ALTER TABLE profil ENABLE ROW LEVEL SECURITY;
+ALTER TABLE vsecek ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pogovor ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sporocilo ENABLE ROW LEVEL SECURITY;
 
--- všečki: vidita jih študent in podjetje; všečka samo študent
-drop policy if exists "všečki berejo udeleženci" on public.likes;
-create policy "všečki berejo udeleženci" on public.likes
-  for select to authenticated using (auth.uid() in (student_id, company_id));
-drop policy if exists "študent všečka" on public.likes;
-create policy "študent všečka" on public.likes
-  for insert to authenticated
-  with check (student_id = auth.uid() and public.my_role() = 's');
-drop policy if exists "študent odstrani všeček" on public.likes;
-create policy "študent odstrani všeček" on public.likes
-  for delete to authenticated using (student_id = auth.uid());
-drop policy if exists "podjetje označi prebrano" on public.likes;
-create policy "podjetje označi prebrano" on public.likes
-  for update to authenticated using (company_id = auth.uid());
+-- Profil: vsi prijavljeni vidijo vse profile, vsak ureja samo svojega.
+CREATE POLICY "profil_branje" ON profil FOR SELECT TO authenticated USING (true);
+CREATE POLICY "profil_vnos" ON profil FOR INSERT TO authenticated WITH CHECK (id = auth.uid());
+CREATE POLICY "profil_urejanje" ON profil FOR UPDATE TO authenticated USING (id = auth.uid());
 
--- pogovori: vidita jih samo udeleženca; začne ga podjetje
-drop policy if exists "pogovore berejo udeleženci" on public.threads;
-create policy "pogovore berejo udeleženci" on public.threads
-  for select to authenticated using (auth.uid() in (student_id, company_id));
-drop policy if exists "podjetje začne pogovor" on public.threads;
-create policy "podjetje začne pogovor" on public.threads
-  for insert to authenticated
-  with check (company_id = auth.uid() and public.my_role() = 'c');
-drop policy if exists "udeleženca posodobita pogovor" on public.threads;
-create policy "udeleženca posodobita pogovor" on public.threads
-  for update to authenticated using (auth.uid() in (student_id, company_id));
+-- Všeček: vidita ga študent in podjetje, dodati ali odstraniti ga sme samo študent.
+CREATE POLICY "vsecek_branje" ON vsecek FOR SELECT TO authenticated USING (auth.uid() IN (student_id, podjetje_id));
+CREATE POLICY "vsecek_vnos" ON vsecek FOR INSERT TO authenticated WITH CHECK (student_id = auth.uid());
+CREATE POLICY "vsecek_brisanje" ON vsecek FOR DELETE TO authenticated USING (student_id = auth.uid());
+CREATE POLICY "vsecek_videno" ON vsecek FOR UPDATE TO authenticated USING (podjetje_id = auth.uid());
 
--- sporočila: berejo in pišejo samo udeleženci pogovora
-drop policy if exists "sporočila berejo udeleženci" on public.messages;
-create policy "sporočila berejo udeleženci" on public.messages
-  for select to authenticated using (public.is_participant(thread_id));
-drop policy if exists "udeleženci pišejo" on public.messages;
-create policy "udeleženci pišejo" on public.messages
-  for insert to authenticated
-  with check (sender_id = auth.uid() and public.is_participant(thread_id)
-              and (kind = 'msg' or public.my_role() = 'c'));
+-- Pogovor: vidita ga samo študent in podjetje, začne ga podjetje.
+CREATE POLICY "pogovor_branje" ON pogovor FOR SELECT TO authenticated USING (auth.uid() IN (student_id, podjetje_id));
+CREATE POLICY "pogovor_vnos" ON pogovor FOR INSERT TO authenticated WITH CHECK (podjetje_id = auth.uid());
+CREATE POLICY "pogovor_urejanje" ON pogovor FOR UPDATE TO authenticated USING (auth.uid() IN (student_id, podjetje_id));
 
--- =====================================================================
--- SPROTNE POSODOBITVE (sporočila se pokažejo brez osveževanja strani)
--- =====================================================================
-do $$
-begin
-  begin alter publication supabase_realtime add table public.messages; exception when duplicate_object then null; end;
-  begin alter publication supabase_realtime add table public.threads;  exception when duplicate_object then null; end;
-  begin alter publication supabase_realtime add table public.likes;    exception when duplicate_object then null; end;
-end $$;
+-- Sporočilo: samo v pogovorih, ki jih uporabnik vidi (torej v svojih).
+CREATE POLICY "sporocilo_branje" ON sporocilo FOR SELECT TO authenticated USING (pogovor_id IN (SELECT id FROM pogovor));
+CREATE POLICY "sporocilo_vnos" ON sporocilo FOR INSERT TO authenticated WITH CHECK (posiljatelj_id = auth.uid() AND pogovor_id IN (SELECT id FROM pogovor));
 
--- =====================================================================
--- PRAVICE ZA PRIJAVLJENE UPORABNIKE
--- (novejši projekti Supabase tabelam pravic ne podelijo samodejno)
--- =====================================================================
-grant usage on schema public to authenticated;
-grant select, insert on public.profiles to authenticated;
-grant select, insert, update, delete on public.likes to authenticated;
-grant select, insert, update on public.threads to authenticated;
-grant select, insert on public.messages to authenticated;
-grant usage, select on all sequences in schema public to authenticated;
-grant execute on function public.my_role(), public.is_participant(uuid) to authenticated;
+-- Pravice za prijavljene uporabnike
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON profil, vsecek, pogovor, sporocilo TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+-- Sporočila in všečki se pokažejo sproti, brez osveževanja strani
+ALTER PUBLICATION supabase_realtime ADD TABLE profil, vsecek, pogovor, sporocilo;
+
+
+-- ############################################################
+-- #          Primeri povpraševanj (za preverjanje)           #
+-- ############################################################
+
+-- a. Izpišite vse študente, ki lahko delajo v soboto.
+SELECT ime, studij, cas_dela
+FROM profil
+WHERE vloga = 'student' AND 'Sob' = ANY(dnevi);
+
+-- b. Za vsako podjetje preštejte, koliko študentov ga je všečkalo, in sortirajte padajoče.
+SELECT p.ime AS podjetje, COUNT(v.student_id) AS stevilo_vseckov
+FROM profil p
+LEFT JOIN vsecek v ON v.podjetje_id = p.id
+WHERE p.vloga = 'podjetje'
+GROUP BY p.id, p.ime
+ORDER BY stevilo_vseckov DESC;
+
+-- c. Izpišite vse pogovore z imenom študenta, imenom podjetja in fazo.
+SELECT s.ime AS student, p.ime AS podjetje, g.faza
+FROM pogovor g
+JOIN profil s ON g.student_id = s.id
+JOIN profil p ON g.podjetje_id = p.id;
+
+-- d. Za vsako podjetje preštejte zaposlene študente in izračunajte mesečni strošek (10 € + 50 € na zaposlenega).
+SELECT p.ime AS podjetje, COUNT(g.id) AS zaposlenih, 10 + 50 * COUNT(g.id) AS strosek_eur
+FROM profil p
+LEFT JOIN pogovor g ON g.podjetje_id = p.id AND g.faza = 2
+WHERE p.vloga = 'podjetje'
+GROUP BY p.id, p.ime
+ORDER BY zaposlenih DESC;

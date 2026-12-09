@@ -351,6 +351,34 @@ main{padding:32px 0 72px}
 var CFG=window.POZ_CONFIG||{};
 var sb=(window.supabase&&CFG.url&&CFG.key)?window.supabase.createClient(CFG.url,CFG.key):null;
 
+/* ---------- slovenska imena tabel in stolpcev v bazi ----------
+   Koda spodaj uporablja kratka angleška imena, baza pa slovenska.
+   db("profiles") deluje kot db("profil") in sproti prevaja imena. */
+var MAP={
+  profiles:{t:"profil",c:{role:"vloga",name:"ime",color:"barva",bio:"opis",school:"sola",study:"studij",days:"dnevi",hours:"cas_dela",skills:"znanja",industry:"panoga",city:"kraj",size:"velikost",seeks:"iscejo",pay:"placilo",created_at:"ustvarjeno"}},
+  likes:{t:"vsecek",c:{company_id:"podjetje_id",seen:"videno",created_at:"ustvarjeno"}},
+  threads:{t:"pogovor",c:{company_id:"podjetje_id",stage:"faza",student_read_at:"student_prebral",company_read_at:"podjetje_prebral",created_at:"ustvarjeno"}},
+  messages:{t:"sporocilo",c:{thread_id:"pogovor_id",sender_id:"posiljatelj_id",kind:"vrsta",body:"besedilo",created_at:"poslano"}}
+};
+var VAL={role:{s:"student",c:"podjetje"},kind:{msg:"sporocilo",sys:"sistem"}};
+function dbCol(t,k){return MAP[t].c[k]||k}
+function dbVal(k,v){return VAL[k]&&VAL[k][v]!==undefined?VAL[k][v]:v}
+function toDb(t,o){var r={};Object.keys(o).forEach(function(k){r[dbCol(t,k)]=dbVal(k,o[k])});return r}
+function fromDb(t,o){if(!o)return o;var back={},r={};Object.keys(MAP[t].c).forEach(function(k){back[MAP[t].c[k]]=k});
+  Object.keys(o).forEach(function(k){var n=back[k]||k,v=o[k];if(VAL[n])Object.keys(VAL[n]).forEach(function(x){if(VAL[n][x]===v)v=x});r[n]=v});return r}
+function db(t){var q=sb.from(MAP[t].t),w={
+  select:function(){q=q.select("*");return w},
+  insert:function(o){q=q.insert(toDb(t,o));return w},
+  update:function(o){q=q.update(toDb(t,o));return w},
+  delete:function(){q=q.delete();return w},
+  eq:function(k,v){q=q.eq(dbCol(t,k),dbVal(k,v));return w},
+  in:function(k,a){q=q.in(dbCol(t,k),a);return w},
+  order:function(k,o){q=q.order(dbCol(t,k),o);return w},
+  maybeSingle:function(){q=q.maybeSingle();return w},
+  single:function(){q=q.single();return w},
+  then:function(ok,no){return Promise.resolve(q).then(function(r){if(r&&r.data)r.data=Array.isArray(r.data)?r.data.map(function(x){return fromDb(t,x)}):fromDb(t,r.data);return r}).then(ok,no)}};
+  return w}
+
 /* ---------- ikone ---------- */
 var IC={
   msg:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
@@ -430,12 +458,12 @@ function sortedThreads(){return st.threads.slice().sort(function(a,b){var x=last
 async function enter(user){
   st.user=user;st.loading=true;render();
   try{
-    var r=await sb.from("profiles").select("*").eq("id",user.id).maybeSingle();
+    var r=await db("profiles").select("*").eq("id",user.id).maybeSingle();
     if(r.error)throw r.error;
     var me=r.data;
     if(!me){ // rezervna pot, če sprožilec v bazi še ni ustvaril profila
       var md=user.user_metadata||{};
-      var ins=await sb.from("profiles").insert({id:user.id,role:md.role=="c"?"c":"s",name:md.name||"",color:col(md.color)}).select().single();
+      var ins=await db("profiles").insert({id:user.id,role:(md.vloga=="podjetje"||md.role=="c")?"c":"s",name:md.ime||md.name||"",color:col(md.barva||md.color)}).select().single();
       if(ins.error)throw ins.error;me=ins.data;
     }
     st.me=me;st.people[me.id]=me;
@@ -448,35 +476,35 @@ async function enter(user){
 async function loadAll(){
   var other=isS()?"c":"s";
   var res=await Promise.all([
-    sb.from("profiles").select("*").eq("role",other).order("created_at",{ascending:false}),
-    sb.from("likes").select("*").order("created_at",{ascending:false}),
-    sb.from("threads").select("*")]);
+    db("profiles").select("*").eq("role",other).order("created_at",{ascending:false}),
+    db("likes").select("*").order("created_at",{ascending:false}),
+    db("threads").select("*")]);
   res.forEach(function(x){if(x.error)throw x.error});
   res[0].data.forEach(function(p){st.people[p.id]=p});
   st.likes=res[1].data;st.threads=res[2].data;st.msgs={};
   var ids=st.threads.map(function(t){return t.id});
   if(ids.length){
-    var m=await sb.from("messages").select("*").in("thread_id",ids).order("created_at");
+    var m=await db("messages").select("*").in("thread_id",ids).order("created_at");
     if(m.error)throw m.error;
     m.data.forEach(function(x){(st.msgs[x.thread_id]=st.msgs[x.thread_id]||[]).push(x)});
   }
 }
-async function ensurePerson(id){if(st.people[id])return;var r=await sb.from("profiles").select("*").eq("id",id).maybeSingle();if(r.data)st.people[id]=r.data}
+async function ensurePerson(id){if(st.people[id])return;var r=await db("profiles").select("*").eq("id",id).maybeSingle();if(r.data)st.people[id]=r.data}
 
 /* ---------- sprotne posodobitve ---------- */
 function subscribe(){
   if(st.ch)sb.removeChannel(st.ch);
   st.ch=sb.channel("poz-"+st.me.id)
-    .on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},function(p){onMsg(p.new)})
-    .on("postgres_changes",{event:"*",schema:"public",table:"threads"},function(p){onThread(p)})
-    .on("postgres_changes",{event:"*",schema:"public",table:"likes"},function(p){onLike(p)})
-    .on("postgres_changes",{event:"*",schema:"public",table:"profiles"},function(p){if(p.new&&p.new.id){st.people[p.new.id]=p.new;if(p.new.id==st.me.id)st.me=p.new;live()}})
+    .on("postgres_changes",{event:"INSERT",schema:"public",table:"sporocilo"},function(p){onMsg(fromDb("messages",p.new))})
+    .on("postgres_changes",{event:"*",schema:"public",table:"pogovor"},function(p){onThread({eventType:p.eventType,new:fromDb("threads",p.new),old:fromDb("threads",p.old)})})
+    .on("postgres_changes",{event:"*",schema:"public",table:"vsecek"},function(p){onLike({eventType:p.eventType,new:fromDb("likes",p.new),old:fromDb("likes",p.old)})})
+    .on("postgres_changes",{event:"*",schema:"public",table:"profil"},function(p){p={new:fromDb("profiles",p.new)};if(p.new&&p.new.id){st.people[p.new.id]=p.new;if(p.new.id==st.me.id)st.me=p.new;live()}})
     .subscribe();
 }
 function addMsg(m){var a=st.msgs[m.thread_id]=st.msgs[m.thread_id]||[];if(a.some(function(x){return x.id==m.id}))return false;a.push(m);return true}
 async function onMsg(m){
   if(!st.threads.some(function(t){return t.id==m.thread_id})){
-    var r=await sb.from("threads").select("*").eq("id",m.thread_id).maybeSingle();
+    var r=await db("threads").select("*").eq("id",m.thread_id).maybeSingle();
     if(!r.data)return;st.threads.push(r.data);await ensurePerson(isS()?r.data.company_id:r.data.student_id);
   }
   if(!addMsg(m))return;
@@ -507,14 +535,14 @@ async function markRead(t){
   if(!t||!unreadT(t))return;
   var l=lastMsg(t),v=l?l.created_at:new Date().toISOString(),f=isS()?"student_read_at":"company_read_at";
   t[f]=v;var o={};o[f]=v;
-  var r=await sb.from("threads").update(o).eq("id",t.id);if(r.error)dbErr(r.error);
+  var r=await db("threads").update(o).eq("id",t.id);if(r.error)dbErr(r.error);
 }
 async function openThread(studentId){
   var t=st.threads.filter(function(x){return x.student_id==studentId&&x.company_id==st.me.id})[0];
   if(!t){
-    var r=await sb.from("threads").insert({student_id:studentId,company_id:st.me.id}).select().single();
+    var r=await db("threads").insert({student_id:studentId,company_id:st.me.id}).select().single();
     if(r.error){ // pogovor morda že obstaja
-      var g=await sb.from("threads").select("*").eq("student_id",studentId).eq("company_id",st.me.id).maybeSingle();
+      var g=await db("threads").select("*").eq("student_id",studentId).eq("company_id",st.me.id).maybeSingle();
       if(!g.data){dbErr(r.error);return}t=g.data}else t=r.data;
     if(!st.threads.some(function(x){return x.id==t.id}))st.threads.push(t);
   }
@@ -627,7 +655,7 @@ async function submitAuth(ev){
   st.busy=true;loginCard();
   try{
     if(up){
-      var r=await sb.auth.signUp({email:em,password:pw,options:{data:{role:st.arole,name:nm,color:COLORS[Math.floor(Math.random()*COLORS.length)]},emailRedirectTo:location.href.split("#")[0]}});
+      var r=await sb.auth.signUp({email:em,password:pw,options:{data:{vloga:dbVal("role",st.arole),ime:nm,barva:COLORS[Math.floor(Math.random()*COLORS.length)]},emailRedirectTo:location.href.split("#")[0]}});
       if(r.error)throw r.error;
       if(r.data.user&&r.data.user.identities&&r.data.user.identities.length===0)throw new Error("already registered");
       st.busy=false;
@@ -680,9 +708,9 @@ function list(){
     '<div class="empty">'+ic("search")+'<b>Ni zadetkov</b>'+(q||st.day?'Poskusi z drugim iskalnim nizom'+(st.day?" ali odstrani filter po dnevu":"")+'.':(s?"Na platformi še ni registriranih podjetij.":"Na platformi še ni registriranih študentov."))+'</div>';
   document.querySelectorAll("[data-like]").forEach(function(e){e.onclick=async function(){
     var id=e.dataset.like,liked=e.getAttribute("aria-pressed")=="true";e.disabled=true;var r;
-    if(liked){r=await sb.from("likes").delete().eq("student_id",st.me.id).eq("company_id",id);
+    if(liked){r=await db("likes").delete().eq("student_id",st.me.id).eq("company_id",id);
       if(!r.error)st.likes=st.likes.filter(function(l){return !(l.student_id==st.me.id&&l.company_id==id)})}
-    else{r=await sb.from("likes").insert({student_id:st.me.id,company_id:id}).select().single();
+    else{r=await db("likes").insert({student_id:st.me.id,company_id:id}).select().single();
       if(!r.error){st.likes=st.likes.filter(function(l){return !(l.student_id==st.me.id&&l.company_id==id)});st.likes.unshift(r.data);toast(or(person(id).name,"Podjetje")+" je obveščeno o tvojem všečku.")}}
     if(r.error)dbErr(r.error);list()}});
   document.querySelectorAll("[data-msg]").forEach(function(e){e.onclick=function(){e.disabled=true;openThread(e.dataset.msg)}});
@@ -698,13 +726,13 @@ function likes(){
   '<div class="empty">'+ic("heart")+'<b>Še ni všečkov</b>Ko bo študent všečkal vaše podjetje, boste obveščeni tukaj.</div>');
   $("main").querySelectorAll("[data-msg]").forEach(function(e){e.onclick=function(){e.disabled=true;openThread(e.dataset.msg)}});
   if(unseen.length){unseen.forEach(function(l){l.seen=true});renderBar();
-    sb.from("likes").update({seen:true}).eq("company_id",st.me.id).eq("seen",false).then(function(r){if(r.error)dbErr(r.error)})}
+    db("likes").update({seen:true}).eq("company_id",st.me.id).eq("seen",false).then(function(r){if(r.error)dbErr(r.error)})}
 }
 
 /* ---------- profil ---------- */
 function profile(){
   var s=isS(),p=JSON.parse(JSON.stringify(st.me));p.days=p.days||[];p.skills=p.skills||[];
-  var F=function(id,label,val,extra){return '<label class="fld">'+label+'<input id="'+id+'" value="'+esc(val)+'" '+(extra||'')+'></label>'};
+  var F=function(id,label,val,extra){return '<label class="fld">'+label+'<input id="'+id+'" value="'+esc(val)+'" maxlength="150" '+(extra||'')+'></label>'};
   $("main").innerHTML='<div class="ph"><div><h1>'+(s?"Moj profil":"Profil podjetja")+'</h1><p>'+(s?"Bolj kot je profil izpolnjen, lažje te podjetja najdejo.":"Študenti vidijo te podatke, ko iščejo delo.")+'</p></div></div><div class="pf"><form class="form" id="pf">'+
   (s?'<div class="fs"><h2>Osnovni podatki</h2>'+F("f_name","Ime in priimek",p.name,'maxlength="80"')+'<div class="two">'+F("f_school","Šola",p.school,'placeholder="npr. FERI, UM"')+F("f_study","Študij in letnik",p.study,'placeholder="npr. Računalništvo, 2. letnik"')+'</div></div>'+
     '<div class="fs"><h2>Razpoložljivost</h2><p>Izberi dneve, ko lahko delaš. Podjetja filtrirajo študente po prostih dnevih.</p><div class="chips" role="group" aria-label="Dnevi, ko lahko delam">'+DAYS.map(function(d){return '<button type="button" class="chip" data-pd="'+d+'" aria-pressed="'+(p.days.indexOf(d)>-1)+'">'+d+'</button>'}).join("")+'</div>'+
@@ -725,7 +753,7 @@ function profile(){
     var keys=s?["name","school","study","days","hours","skills","bio"]:["name","industry","city","size","seeks","pay","bio"],o={};
     keys.forEach(function(k){o[k]=typeof p[k]=="string"?p[k].trim():p[k]});
     $("save").disabled=true;
-    var r=await sb.from("profiles").update(o).eq("id",st.me.id).select().single();
+    var r=await db("profiles").update(o).eq("id",st.me.id).select().single();
     $("save").disabled=false;
     if(r.error){dbErr(r.error);return}
     st.me=r.data;st.people[st.me.id]=st.me;renderBar();$("dirty").textContent="";
@@ -777,17 +805,17 @@ function chat(){
   var box=$("ms");box.scrollTop=box.scrollHeight;
   $("bk").onclick=function(){st.open=null;render()};
   var stg=async function(n,body,btn){btn.disabled=true;
-    var r=await sb.from("threads").update({stage:n}).eq("id",t.id).select().single();
+    var r=await db("threads").update({stage:n}).eq("id",t.id).select().single();
     if(r.error){btn.disabled=false;dbErr(r.error);return}
     Object.assign(t,r.data);
-    var m=await sb.from("messages").insert({thread_id:t.id,sender_id:st.me.id,kind:"sys",body:body}).select().single();
+    var m=await db("messages").insert({thread_id:t.id,sender_id:st.me.id,kind:"sys",body:body}).select().single();
     if(m.error)dbErr(m.error);else addMsg(m.data);
     render();toast(body)};
   if($("iv"))$("iv").onclick=function(){stg(1,or(o.name,"Študent")+" je povabljen/-a na intervju.",this)};
   if($("hr"))$("hr").onclick=function(){if(confirm("Označim, da je "+or(o.name,"študent")+" zaposlen/-a? K obračunu se doda provizija 50 €."))stg(2,"Čestitamo! "+or(o.name,"Študent")+" je zaposlen/-a. Provizija 50 € je dodana v pregled.",this)};
   $("sf").onsubmit=async function(ev){ev.preventDefault();var inp=$("txt"),v=inp.value.trim();if(!v)return;
     inp.value="";$("sbtn").disabled=true;
-    var r=await sb.from("messages").insert({thread_id:t.id,sender_id:st.me.id,body:v}).select().single();
+    var r=await db("messages").insert({thread_id:t.id,sender_id:st.me.id,body:v}).select().single();
     if(r.error){dbErr(r.error);if($("txt")){$("txt").value=v}if($("sbtn"))$("sbtn").disabled=false;return}
     addMsg(r.data);
     if(isS()){t.student_read_at=r.data.created_at}else{t.company_read_at=r.data.created_at}
