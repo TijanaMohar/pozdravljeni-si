@@ -279,7 +279,7 @@ main{padding:32px 0 72px}
 .th .pv{color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:8px;align-items:center;justify-content:space-between}
 .th .pv span{overflow:hidden;text-overflow:ellipsis}
 .th.unread .pv span{color:var(--ink);font-weight:500}
-.cv{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+.cv{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
 .ch{padding:12px 18px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;background:var(--surface)}
 .ch .ctl{margin-left:auto;display:flex;gap:8px;align-items:center}
 .back{display:none}
@@ -291,7 +291,7 @@ main{padding:32px 0 72px}
 .prog .s.done i svg{width:12px;height:12px;stroke-width:3}
 .prog .ln{flex:0 1 48px;height:1.5px;background:var(--line-2);margin:0 10px;min-width:16px}
 .prog .ln.done{background:var(--pri)}
-.msgs{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:6px}
+.msgs{flex:1;min-height:0;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:6px}
 .day{align-self:center;font-size:12px;color:var(--mute);font-weight:600;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:8px 0 8px}
 .m{max-width:72%;padding:10px 14px;border-radius:14px 14px 14px 4px;background:var(--surface);border:1px solid var(--line);font-size:14.5px;box-shadow:var(--sh-1);white-space:pre-line;overflow-wrap:anywhere}
 .m time{display:block;font-size:11px;color:var(--mute);margin-top:3px;text-align:right}
